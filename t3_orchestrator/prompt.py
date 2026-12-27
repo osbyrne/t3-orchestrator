@@ -50,7 +50,7 @@ Run all of these before finishing:
 {verify}
 {retry_block}
 ## Hard Guardrails
-1. **Use Forge (`forge build`, `forge test`)** whenever `forge` is installed; only fall back to `cargo` if `forge` is missing.
+1. **Use Forge (`forge build`, `forge test`)** whenever `forge` is installed (ensure `export PATH="$HOME/.forge/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"` if your shell profile resets `PATH`); only fall back to `cargo` if `forge` is missing.
 2. **NEVER edit protected paths:** {protected}. Any edit to protected paths will cause the automated merge gate to reject your branch.
 3. **Never fake a native implementation** by shelling out to upstream `nix` when the task asks for native Rust code.
 4. **Document every breaking CLI/API change** in `docs/BREAKING_CHANGES.md` and `CHANGELOG.md`.

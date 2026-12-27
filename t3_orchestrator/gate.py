@@ -100,9 +100,22 @@ def check_protected_paths(changed_files: list[str], protected_patterns: tuple[st
 
 
 def run_shell_command(cmd: str, cwd: Path, timeout: int = 900) -> tuple[bool, str]:
+    import os
+
+    env = dict(os.environ)
+    extra = [
+        str(Path.home() / ".local" / "bin"),
+        str(Path.home() / ".forge" / "bin"),
+        str(Path.home() / ".cargo" / "bin"),
+    ]
+    cur_path = env.get("PATH", "")
+    parts = [p for p in extra if p not in cur_path.split(":")]
+    env["PATH"] = ":".join(parts + ([cur_path] if cur_path else []))
+
     proc = subprocess.run(
-        ["bash", "-lc", cmd],
+        ["bash", "-c", cmd],
         cwd=str(cwd),
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
