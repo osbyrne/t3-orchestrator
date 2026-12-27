@@ -32,19 +32,48 @@ def _git(repo: Path, args: list[str], check: bool = True) -> subprocess.Complete
     )
 
 
+def branch_name_for(task_id: str, attempt: int) -> str:
+    safe_id = re.sub(r"[^a-zA-Z0-9._-]+", "-", task_id.lower())
+    return f"orch/{safe_id}-a{attempt}"
+
+
+def prepare_branch_slot(cfg: OrchestratorConfig, branch: str) -> None:
+    """Remove any stale worktree/branch for `branch` before T3 creates a fresh worktree."""
+    existing = find_worktree_for_branch(cfg.repo_path, branch)
+    if existing:
+        remove_worktree(cfg, existing)
+    _git(cfg.repo_path, ["branch", "-D", branch], check=False)
+
+
+def find_worktree_for_branch(repo_path: Path, branch: str) -> Path | None:
+    proc = _git(repo_path, ["worktree", "list", "--porcelain"], check=False)
+    if proc.returncode != 0:
+        return None
+    cur_path: Path | None = None
+    target_ref = f"refs/heads/{branch}"
+    for line in proc.stdout.splitlines():
+        if line.startswith("worktree "):
+            cur_path = Path(line[len("worktree ") :].strip())
+        elif line.startswith("branch ") and line[len("branch ") :].strip() == target_ref:
+            return cur_path
+        elif not line.strip():
+            cur_path = None
+    return None
+
+
 def create_worktree(cfg: OrchestratorConfig, task_id: str, attempt: int) -> tuple[Path, str]:
     wt_root = cfg.state_dir / "worktrees"
     wt_root.mkdir(parents=True, exist_ok=True)
     safe_id = re.sub(r"[^a-zA-Z0-9._-]+", "-", task_id.lower())
-    branch = f"orch/{safe_id}-a{attempt}"
+    branch = branch_name_for(task_id, attempt)
     wt_path = wt_root / f"{safe_id}-a{attempt}"
 
+    prepare_branch_slot(cfg, branch)
     if wt_path.exists():
         _git(cfg.repo_path, ["worktree", "remove", "--force", str(wt_path)], check=False)
         if wt_path.exists():
             shutil.rmtree(wt_path, ignore_errors=True)
 
-    _git(cfg.repo_path, ["branch", "-D", branch], check=False)
     _git(cfg.repo_path, ["worktree", "add", "-b", branch, str(wt_path), cfg.default_branch], check=True)
     return wt_path, branch
 

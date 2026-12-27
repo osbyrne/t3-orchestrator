@@ -11,9 +11,12 @@ from typing import Any
 
 from .config import OrchestratorConfig
 from .gate import (
+    branch_name_for,
     create_worktree,
     file_blocked_issue,
+    find_worktree_for_branch,
     merge_benchmark_and_release,
+    prepare_branch_slot,
     remove_worktree,
     verify_worktree,
 )
@@ -119,7 +122,13 @@ def _run_locked_tick(cfg: OrchestratorConfig, store: StateStore, force: bool) ->
             f"via {provider.name} ({provider.driver}/{provider.model})"
         )
 
-        wt_path, branch = create_worktree(cfg, task["id"], attempt)
+        if cfg.runner_mode == "t3":
+            branch = branch_name_for(task["id"], attempt)
+            prepare_branch_slot(cfg, branch)
+            wt_path: Path | None = None
+        else:
+            wt_path, branch = create_worktree(cfg, task["id"], attempt)
+
         run_id = store.start_run(
             task_id=task["id"],
             attempt=attempt,
@@ -130,22 +139,37 @@ def _run_locked_tick(cfg: OrchestratorConfig, store: StateStore, force: bool) ->
         )
 
         prompt_text = build_worker_prompt(cfg, task, attempt, t_state.get("last_error"))
-        outcome = run_worker_turn(cfg, provider, wt_path, branch, task["title"], prompt_text, schema_path)
+        outcome = run_worker_turn(
+            cfg,
+            provider,
+            wt_path or cfg.repo_path,
+            branch,
+            task["title"],
+            prompt_text,
+            schema_path,
+        )
 
-        if outcome.rate_limited:
-            cd_until = outcome.retry_after or (utcnow() + dt.timedelta(seconds=cfg.quota.default_429_cooldown_seconds))
-            store.set_cooldown(provider.name, cd_until, outcome.error or "rate limited")
+        if wt_path is None:
+            wt_path = find_worktree_for_branch(cfg.repo_path, branch)
+
+        if outcome.rate_limited or outcome.provider_unavailable:
+            cd_until = outcome.retry_after or (
+                utcnow() + dt.timedelta(seconds=cfg.quota.default_429_cooldown_seconds)
+            )
+            reason = outcome.error or ("rate limited" if outcome.rate_limited else "provider unavailable")
+            store.set_cooldown(provider.name, cd_until, reason)
             store.finish_run(
                 run_id,
                 task["id"],
-                run_status="rate_limited",
+                run_status="rate_limited" if outcome.rate_limited else "provider_unavailable",
                 task_status="pending",
-                summary=f"{provider.name} rate limited; failing over",
+                summary=f"{provider.name}: {reason}; failing over",
                 increment_attempt=False,
                 last_error=t_state.get("last_error"),
             )
-            remove_worktree(cfg, wt_path)
-            _log(f"Provider {provider.name} hit rate limit; cooled down until {iso_utc(cd_until)}. Failing over immediately.")
+            if wt_path:
+                remove_worktree(cfg, wt_path)
+            _log(f"Provider {provider.name} unavailable ({reason}); cooled down until {iso_utc(cd_until)}. Failing over immediately.")
             continue
 
         if outcome.infra_error:
@@ -158,9 +182,28 @@ def _run_locked_tick(cfg: OrchestratorConfig, store: StateStore, force: bool) ->
                 increment_attempt=False,
                 last_error=t_state.get("last_error"),
             )
-            remove_worktree(cfg, wt_path)
+            if wt_path:
+                remove_worktree(cfg, wt_path)
             _log(f"Infrastructure error on {provider.name}: {outcome.error}. Task left pending without burning retry.")
             return 1
+
+        if wt_path is None:
+            err_msg = f"t3 did not create expected worktree for branch {branch}. Output: {outcome.error or outcome.raw_output[-800:]}"
+            exhausted = attempt >= cfg.gate.max_attempts_per_task
+            issue_url = file_blocked_issue(cfg, task, err_msg) if exhausted else None
+            store.finish_run(
+                run_id,
+                task["id"],
+                run_status="failed",
+                task_status="blocked" if exhausted else "pending",
+                summary=err_msg,
+                increment_attempt=True,
+                last_error=err_msg,
+                issue_url=issue_url,
+            )
+            _log(f"Task {task['id']} attempt {attempt} failed: no worktree created.")
+            tasks_executed += 1
+            continue
 
         # Verify worktree via immutable anti-drift gate
         gate = verify_worktree(cfg, wt_path, task)

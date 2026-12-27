@@ -19,11 +19,25 @@ from .state import utcnow
 class RunnerOutcome:
     ok: bool
     rate_limited: bool
+    provider_unavailable: bool
     infra_error: bool
     retry_after: dt.datetime | None
     structured_output: dict[str, Any] | None
     raw_output: str
     error: str | None = None
+
+
+PROVIDER_UNAVAILABLE_PATTERNS = [
+    re.compile(r"provider.*disabled", re.IGNORECASE),
+    re.compile(r"not\s+(?:signed\s+in|authenticated|logged\s+in|configured|enabled)", re.IGNORECASE),
+    re.compile(r"unknown\s+provider", re.IGNORECASE),
+    re.compile(r"authentication\s+required", re.IGNORECASE),
+    re.compile(r"unauthorized|invalid\s+api\s+key|missing.*credential", re.IGNORECASE),
+]
+
+
+def detect_provider_unavailable(text: str) -> bool:
+    return any(p.search(text) for p in PROVIDER_UNAVAILABLE_PATTERNS)
 
 
 RATE_LIMIT_PATTERNS = [
@@ -87,7 +101,10 @@ def _run_via_t3(
         provider.driver,
         "--model",
         provider.model,
-        "--local",
+        "--worktree",
+        cfg.default_branch,
+        "--branch",
+        branch,
         "--output-schema",
         str(schema_path),
         "--wait",
@@ -97,7 +114,7 @@ def _run_via_t3(
         cmd.extend(["--base-dir", cfg.quota.t3_base_dir])
     for opt_k, opt_v in provider.options.items():
         cmd.extend(["--option", f"{opt_k}={opt_v}"])
-    cmd.extend([str(worktree_path), "-"])
+    cmd.extend([str(cfg.repo_path), "-"])
 
     try:
         proc = subprocess.run(
@@ -113,6 +130,7 @@ def _run_via_t3(
         return RunnerOutcome(
             ok=False,
             rate_limited=False,
+            provider_unavailable=False,
             infra_error=True,
             retry_after=None,
             structured_output=None,
@@ -123,6 +141,7 @@ def _run_via_t3(
         return RunnerOutcome(
             ok=False,
             rate_limited=False,
+            provider_unavailable=False,
             infra_error=True,
             retry_after=None,
             structured_output=None,
@@ -136,11 +155,24 @@ def _run_via_t3(
         return RunnerOutcome(
             ok=False,
             rate_limited=True,
+            provider_unavailable=False,
             infra_error=False,
             retry_after=retry_at,
             structured_output=None,
             raw_output=combined[-4000:],
             error="provider rate limited / quota exhausted",
+        )
+
+    if proc.returncode != 0 and detect_provider_unavailable(combined):
+        return RunnerOutcome(
+            ok=False,
+            rate_limited=False,
+            provider_unavailable=True,
+            infra_error=False,
+            retry_after=utcnow() + dt.timedelta(hours=4),
+            structured_output=None,
+            raw_output=combined[-4000:],
+            error=f"provider unavailable/unauthenticated: {proc.stderr[-300:] or proc.stdout[-300:]}",
         )
 
     parsed: dict[str, Any] | None = None
@@ -152,10 +184,10 @@ def _run_via_t3(
         parsed = None
 
     if proc.returncode != 0:
-        # Exit 2 means thread waited for human question; treat as blocked/retryable error
         return RunnerOutcome(
             ok=False,
             rate_limited=False,
+            provider_unavailable=False,
             infra_error=False,
             retry_after=None,
             structured_output=parsed,
@@ -166,6 +198,7 @@ def _run_via_t3(
     return RunnerOutcome(
         ok=True,
         rate_limited=False,
+        provider_unavailable=False,
         infra_error=False,
         retry_after=None,
         structured_output=parsed,
@@ -183,8 +216,9 @@ def _run_via_cli(
         return RunnerOutcome(
             ok=False,
             rate_limited=False,
-            infra_error=True,
-            retry_after=None,
+            provider_unavailable=True,
+            infra_error=False,
+            retry_after=utcnow() + dt.timedelta(hours=4),
             structured_output=None,
             raw_output="",
             error=f"provider {provider.name} has no cli_command configured for runner_mode='cli'",
@@ -206,6 +240,7 @@ def _run_via_cli(
         return RunnerOutcome(
             ok=False,
             rate_limited=False,
+            provider_unavailable=False,
             infra_error=True,
             retry_after=None,
             structured_output=None,
@@ -219,6 +254,7 @@ def _run_via_cli(
         return RunnerOutcome(
             ok=False,
             rate_limited=True,
+            provider_unavailable=False,
             infra_error=False,
             retry_after=retry_at,
             structured_output=None,
@@ -229,6 +265,7 @@ def _run_via_cli(
     return RunnerOutcome(
         ok=proc.returncode == 0,
         rate_limited=False,
+        provider_unavailable=False,
         infra_error=False,
         retry_after=None,
         structured_output=None,
