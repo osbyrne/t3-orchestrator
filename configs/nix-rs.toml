@@ -1,0 +1,102 @@
+# Orchestrator instructions and configuration for osbyrne/nix-rs (deployed on `air`)
+
+[project]
+name = "nix-rs"
+repo_path = "~/code/osbyrne/nix-rs"
+roadmap_path = "tasks/roadmap.json"
+state_dir = "~/.local/state/t3-orchestrator/nix-rs"
+default_branch = "main"
+
+[runtime]
+# Uses T3 Code natively (`t3 thread start`, `t3 usage limits`, `t3 usage tokens`)
+runner_mode = "t3"
+t3_bin = "t3"
+schedule_backend = "systemd"
+safety_interval_minutes = 15
+max_tasks_per_tick = 2
+
+[quota]
+# Never burn more than 95% of weekly quota.
+hard_weekly_cap_pct = 95.0
+# Fail over to another provider before hitting the 5-hour session wall.
+session_cap_pct = 92.0
+# Assertive pacing curve ("don't be shy"):
+#   Day 0 = 35% allowed immediately, ramping linearly to 95% well before weekly reset.
+pacing_base_pct = 35.0
+resume_hysteresis_pct = 2.0
+# Extra safety buffer when `t3 usage limits` cached snapshot is > 30m old.
+stale_cache_buffer_pct = 2.5
+stale_cache_minutes = 30
+reset_grace_seconds = 120
+default_429_cooldown_seconds = 1800
+
+[offload]
+# Opportunistic, crash-proof offload to `water` when online and idle.
+enabled = true
+name = "water"
+ssh_host = "water"
+ssh_timeout_seconds = 2
+require_ac_power = false
+max_load_avg = 6.0
+remote_repo_path = "/Users/osbyrne/.t3/projects/nix-rewrite/nix-rs"
+run_cross_platform_tests = true
+t3_environment_name = "water"
+
+[gate]
+protected_paths = [
+    "oracle/",
+    "bench/run_bench.py",
+    "bench/fixtures/",
+]
+# Primary build/test uses Forge (0xtlt/forge) to minimize CPU/RAM on air's 2-core Intel CPU.
+build_commands = [
+    "forge build && forge test || (cargo build && cargo test)",
+]
+oracle_command = "python3 oracle/differential.py --nix-rs ./target/debug/nix-rs"
+benchmark_command = "(forge build --release || cargo build --release) && python3 bench/run_bench.py --nix-rs ./target/release/nix-rs --label {label} --runs 5 --write-history"
+# Official benchmark history is strictly recorded on `air` so cross-version charts stay reproducible.
+benchmark_host = "air"
+max_attempts_per_task = 3
+task_timeout_seconds = 1800
+auto_merge = true
+auto_push = true
+auto_release = true
+create_issue_on_block = true
+
+# --- Multi-subscription provider routing & failover ---
+
+[[providers]]
+name = "antigravity-gemini"
+driver = "antigravity"
+model = "gemini-4-neon"
+priority = 10
+roles = ["architect", "reviewer", "implementer"]
+session_window_id = "gemini-5h"
+weekly_window_id = "gemini-weekly"
+[providers.options]
+thought_level = "high"
+
+[[providers]]
+name = "codex-gpt"
+driver = "codex"
+model = "gpt-6.3-astra"
+priority = 20
+roles = ["implementer", "architect", "reviewer"]
+session_window_id = "primary"
+weekly_window_id = "secondary"
+cli_command = "codex exec --full-auto -"
+[providers.options]
+reasoningEffort = "high"
+
+[[providers]]
+name = "opencode-primary"
+driver = "opencode"
+model = "opencode/claude-sonnet-5-6"
+priority = 30
+roles = ["implementer", "reviewer"]
+# OpenCode is not reported in `t3 usage limits`; track via `t3 usage tokens` + reactive 429 cooldown.
+daily_usd_cap = 15.0
+weekly_usd_cap = 75.0
+cli_command = "opencode run -"
+[providers.options]
+variant = "high"

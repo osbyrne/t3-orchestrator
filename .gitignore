@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+state/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.lock
+logs/
+.DS_Store

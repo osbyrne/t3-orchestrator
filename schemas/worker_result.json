@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WorkerTaskResult",
+  "type": "object",
+  "required": ["status", "summary", "commits", "tests_ran", "breaking_changes", "blockers"],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["completed", "needs_retry", "blocked"]
+    },
+    "summary": {
+      "type": "string",
+      "description": "Concise technical summary of changes made and verification results."
+    },
+    "commits": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "List of git commit SHAs or messages created in the worktree."
+    },
+    "tests_ran": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Exact build/test/oracle commands executed and their outcomes."
+    },
+    "breaking_changes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Any CLI/API breaking changes documented in docs/BREAKING_CHANGES.md."
+    },
+    "blockers": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Any unresolvable blockers (e.g. suspected oracle bug or missing credentials)."
+    }
+  },
+  "additionalProperties": false
+}

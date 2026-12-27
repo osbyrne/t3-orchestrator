@@ -1,0 +1,294 @@
+"""Quota reader, aggressive pacing curve (<= 95% weekly cap), and exact wake-time solver."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import subprocess
+from dataclasses import dataclass
+from typing import Any
+
+from .config import OrchestratorConfig, ProviderConfig, QuotaConfig
+from .state import iso_utc, parse_iso_utc, utcnow
+
+
+@dataclass(frozen=True)
+class ProviderDecision:
+    provider: ProviderConfig
+    eligible: bool
+    reason: str
+    effective_weekly_pct: float | None = None
+    allowed_weekly_pct: float | None = None
+    effective_session_pct: float | None = None
+    wake_at: dt.datetime | None = None
+
+
+def run_t3_json(t3_bin: str, args: list[str], base_dir: str | None = None, timeout: int = 20) -> dict[str, Any] | None:
+    cmd = [t3_bin, *args]
+    if base_dir:
+        cmd.extend(["--base-dir", base_dir])
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+
+
+def fetch_t3_limits(cfg: OrchestratorConfig) -> dict[str, Any] | None:
+    return run_t3_json(cfg.t3_bin, ["usage", "limits"], base_dir=cfg.quota.t3_base_dir)
+
+
+def fetch_t3_tokens(cfg: OrchestratorConfig, days: int = 7) -> dict[str, Any] | None:
+    today = utcnow().date()
+    since = (today - dt.timedelta(days=days - 1)).isoformat()
+    until = today.isoformat()
+    return run_t3_json(
+        cfg.t3_bin,
+        ["usage", "tokens", "--since", since, "--until", until],
+        base_dir=cfg.quota.t3_base_dir,
+    )
+
+
+def compute_paced_weekly_cap(
+    now: dt.datetime,
+    resets_at: dt.datetime | None,
+    window_duration_mins: int,
+    qcfg: QuotaConfig,
+) -> tuple[float, float]:
+    """Compute (elapsed_fraction, allowed_weekly_pct) using an assertive pacing curve.
+
+    Never exceeds `qcfg.hard_weekly_cap_pct` (default 95.0%).
+    """
+    if resets_at is None or window_duration_mins <= 0:
+        return 1.0, qcfg.hard_weekly_cap_pct
+    remaining_mins = max(0.0, (resets_at - now).total_seconds() / 60.0)
+    elapsed = min(1.0, max(0.0, 1.0 - (remaining_mins / float(window_duration_mins))))
+    base = qcfg.pacing_base_pct
+    allowed = min(qcfg.hard_weekly_cap_pct, base + (100.0 - base) * elapsed)
+    return elapsed, round(allowed, 2)
+
+
+def solve_pacing_wake_time(
+    now: dt.datetime,
+    resets_at: dt.datetime,
+    window_duration_mins: int,
+    effective_used_pct: float,
+    qcfg: QuotaConfig,
+) -> dt.datetime:
+    """Return the earliest UTC time when the pacing curve unlocks or the window resets."""
+    reset_wake = resets_at + dt.timedelta(seconds=qcfg.reset_grace_seconds)
+    target_pct = effective_used_pct + qcfg.resume_hysteresis_pct
+    if target_pct >= qcfg.hard_weekly_cap_pct:
+        return reset_wake
+
+    base = qcfg.pacing_base_pct
+    if target_pct <= base:
+        return now + dt.timedelta(minutes=5)
+
+    needed_elapsed = (target_pct - base) / max(1.0, 100.0 - base)
+    if needed_elapsed >= 1.0:
+        return reset_wake
+
+    window_start = resets_at - dt.timedelta(minutes=window_duration_mins)
+    unlock_at = window_start + dt.timedelta(minutes=needed_elapsed * window_duration_mins)
+    if unlock_at <= now:
+        return now + dt.timedelta(minutes=5)
+    return min(unlock_at, reset_wake)
+
+
+def _find_account_windows(limits_data: dict[str, Any] | None, driver: str) -> tuple[dt.datetime | None, dict[str, dict[str, Any]]]:
+    if not limits_data:
+        return None, {}
+    for acct in limits_data.get("accounts", []):
+        if acct.get("driver") == driver:
+            limits = acct.get("limits", {})
+            checked_at = parse_iso_utc(limits.get("checkedAt"))
+            windows = {w["id"]: w for w in limits.get("windows", []) if "id" in w}
+            return checked_at, windows
+    return None, {}
+
+
+def _sum_provider_usd(tokens_data: dict[str, Any] | None, driver: str, today_iso: str) -> tuple[float, float]:
+    """Return (today_usd, weekly_usd) from `t3 usage tokens`."""
+    if not tokens_data:
+        return 0.0, 0.0
+    today_usd = 0.0
+    weekly_usd = 0.0
+    for bucket in tokens_data.get("buckets", []):
+        if bucket.get("provider") != driver:
+            continue
+        cost = float(bucket.get("t3CostUsd") or bucket.get("costUsd") or 0.0)
+        weekly_usd += cost
+        if bucket.get("day") == today_iso:
+            today_usd += cost
+    return round(today_usd, 4), round(weekly_usd, 4)
+
+
+def evaluate_provider(
+    provider: ProviderConfig,
+    qcfg: QuotaConfig,
+    limits_data: dict[str, Any] | None,
+    tokens_data: dict[str, Any] | None,
+    cooldowns: dict[str, tuple[dt.datetime, str]],
+    now: dt.datetime | None = None,
+) -> ProviderDecision:
+    now = now or utcnow()
+
+    if not provider.enabled:
+        return ProviderDecision(provider=provider, eligible=False, reason="disabled in config")
+
+    if provider.name in cooldowns:
+        until, reason = cooldowns[provider.name]
+        if until > now:
+            return ProviderDecision(
+                provider=provider,
+                eligible=False,
+                reason=f"cooldown until {iso_utc(until)} ({reason})",
+                wake_at=until,
+            )
+
+    checked_at, windows = _find_account_windows(limits_data, provider.driver)
+    stale_buf = 0.0
+    if checked_at is not None:
+        age_mins = (now - checked_at).total_seconds() / 60.0
+        if age_mins >= qcfg.stale_cache_minutes:
+            stale_buf = qcfg.stale_cache_buffer_pct
+
+    # Check 5-hour session window (if present in `t3 usage limits`)
+    eff_session: float | None = None
+    if provider.session_window_id and provider.session_window_id in windows:
+        sw = windows[provider.session_window_id]
+        raw_used = float(sw.get("usedPercent", 0.0))
+        eff_session = round(min(100.0, raw_used + stale_buf), 2)
+        s_reset = parse_iso_utc(sw.get("resetsAt"))
+        if eff_session >= qcfg.session_cap_pct:
+            wake = (
+                s_reset + dt.timedelta(seconds=qcfg.reset_grace_seconds)
+                if s_reset and s_reset > now
+                else now + dt.timedelta(minutes=30)
+            )
+            return ProviderDecision(
+                provider=provider,
+                eligible=False,
+                reason=f"session window {eff_session:.1f}% >= {qcfg.session_cap_pct:.1f}% cap",
+                effective_session_pct=eff_session,
+                wake_at=wake,
+            )
+
+    # Check 7-day weekly window (if present in `t3 usage limits`)
+    eff_weekly: float | None = None
+    allowed_weekly: float | None = None
+    if provider.weekly_window_id and provider.weekly_window_id in windows:
+        ww = windows[provider.weekly_window_id]
+        raw_used = float(ww.get("usedPercent", 0.0))
+        eff_weekly = round(min(100.0, raw_used + stale_buf), 2)
+        w_reset = parse_iso_utc(ww.get("resetsAt"))
+        w_dur = int(ww.get("windowDurationMins", 10080))
+        _, allowed_weekly = compute_paced_weekly_cap(now, w_reset, w_dur, qcfg)
+
+        if eff_weekly >= qcfg.hard_weekly_cap_pct:
+            wake = (
+                w_reset + dt.timedelta(seconds=qcfg.reset_grace_seconds)
+                if w_reset and w_reset > now
+                else now + dt.timedelta(hours=6)
+            )
+            return ProviderDecision(
+                provider=provider,
+                eligible=False,
+                reason=f"weekly hard cap reached ({eff_weekly:.1f}% >= {qcfg.hard_weekly_cap_pct:.1f}%)",
+                effective_weekly_pct=eff_weekly,
+                allowed_weekly_pct=allowed_weekly,
+                effective_session_pct=eff_session,
+                wake_at=wake,
+            )
+
+        if eff_weekly >= allowed_weekly:
+            wake = (
+                solve_pacing_wake_time(now, w_reset, w_dur, eff_weekly, qcfg)
+                if w_reset and w_reset > now
+                else now + dt.timedelta(hours=2)
+            )
+            return ProviderDecision(
+                provider=provider,
+                eligible=False,
+                reason=f"weekly pacing pause ({eff_weekly:.1f}% >= paced {allowed_weekly:.1f}%)",
+                effective_weekly_pct=eff_weekly,
+                allowed_weekly_pct=allowed_weekly,
+                effective_session_pct=eff_session,
+                wake_at=wake,
+            )
+
+    # Check token/USD caps (especially for OpenCode, which is absent from `t3 usage limits`)
+    if provider.daily_usd_cap is not None or provider.weekly_usd_cap is not None:
+        today_iso = now.date().isoformat()
+        today_usd, weekly_usd = _sum_provider_usd(tokens_data, provider.driver, today_iso)
+        if provider.daily_usd_cap is not None and today_usd >= provider.daily_usd_cap:
+            tomorrow = dt.datetime.combine(
+                now.date() + dt.timedelta(days=1),
+                dt.time(0, 5),
+                tzinfo=dt.timezone.utc,
+            )
+            return ProviderDecision(
+                provider=provider,
+                eligible=False,
+                reason=f"daily USD cap reached (${today_usd:.2f} >= ${provider.daily_usd_cap:.2f})",
+                wake_at=tomorrow,
+            )
+        if provider.weekly_usd_cap is not None and weekly_usd >= provider.weekly_usd_cap:
+            wake = now + dt.timedelta(hours=12)
+            return ProviderDecision(
+                provider=provider,
+                eligible=False,
+                reason=f"weekly USD cap reached (${weekly_usd:.2f} >= ${provider.weekly_usd_cap:.2f})",
+                wake_at=wake,
+            )
+
+    return ProviderDecision(
+        provider=provider,
+        eligible=True,
+        reason="eligible",
+        effective_weekly_pct=eff_weekly,
+        allowed_weekly_pct=allowed_weekly,
+        effective_session_pct=eff_session,
+        wake_at=None,
+    )
+
+
+def select_provider_for_role(
+    cfg: OrchestratorConfig,
+    role: str,
+    limits_data: dict[str, Any] | None,
+    tokens_data: dict[str, Any] | None,
+    cooldowns: dict[str, tuple[dt.datetime, str]],
+    now: dt.datetime | None = None,
+) -> tuple[ProviderDecision | None, list[ProviderDecision], dt.datetime | None]:
+    """Select the highest-priority eligible provider for `role`, or return earliest wake_at."""
+    now = now or utcnow()
+    decisions = [
+        evaluate_provider(p, cfg.quota, limits_data, tokens_data, cooldowns, now=now)
+        for p in cfg.providers
+    ]
+
+    # Prefer providers matching the requested role first, then fall back to any eligible provider.
+    for d in decisions:
+        if d.eligible and role in d.provider.roles:
+            return d, decisions, None
+    for d in decisions:
+        if d.eligible:
+            return d, decisions, None
+
+    wake_candidates = [d.wake_at for d in decisions if d.wake_at is not None and d.wake_at > now]
+    wake_at = min(wake_candidates) if wake_candidates else now + dt.timedelta(minutes=30)
+    return None, decisions, wake_at

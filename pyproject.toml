@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "t3-orchestrator"
+version = "0.1.0"
+description = "Quota-aware, self-pausing autonomous AI dev orchestrator built on T3 Code"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+t3-orch = "t3_orchestrator.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["t3_orchestrator*"]
