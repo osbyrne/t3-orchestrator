@@ -64,39 +64,49 @@ auto_release = true
 create_issue_on_block = true
 
 # --- Multi-subscription provider routing & failover ---
-
-[[providers]]
-name = "antigravity-gemini"
-driver = "antigravity"
-model = "gemini-4-neon"
-priority = 10
-roles = ["architect", "reviewer", "implementer"]
-session_window_id = "gemini-5h"
-weekly_window_id = "gemini-weekly"
-[providers.options]
-thought_level = "high"
+# Order:
+#   1. Codex (GPT): assertive pacing (35% -> 95% weekly, 92% 5h session), handles primary volume.
+#   2. Antigravity (Gemini Neon): gentler pacing (15% -> 75% weekly, 65% 5h session) to keep headroom
+#      for your interactive sessions; steps in for architect/reviewer roles or when Codex rests.
+#   3. OpenCode (Free): free tier overflow when both paid subscriptions are pacing or cooling down.
 
 [[providers]]
 name = "codex-gpt"
 driver = "codex"
 model = "gpt-6.3-astra"
-priority = 20
-roles = ["implementer", "architect", "reviewer"]
+priority = 10
+roles = ["implementer", "reviewer", "architect"]
 session_window_id = "primary"
 weekly_window_id = "secondary"
+hard_weekly_cap_pct = 95.0
+session_cap_pct = 92.0
+pacing_base_pct = 35.0
 cli_command = "codex exec --full-auto -"
 [providers.options]
 reasoningEffort = "high"
 
 [[providers]]
-name = "opencode-primary"
+name = "antigravity-gemini"
+driver = "antigravity"
+model = "gemini-4-neon"
+priority = 20
+roles = ["architect", "reviewer", "implementer"]
+session_window_id = "gemini-5h"
+weekly_window_id = "gemini-weekly"
+# Less eager than Codex so interactive Gemini Neon usage always has comfortable headroom.
+hard_weekly_cap_pct = 75.0
+session_cap_pct = 65.0
+pacing_base_pct = 15.0
+[providers.options]
+thought_level = "high"
+
+[[providers]]
+name = "opencode-free"
 driver = "opencode"
-model = "opencode/claude-sonnet-5-6"
+model = "opencode/deepseek-v4.1-flash-free"
 priority = 30
 roles = ["implementer", "reviewer"]
-# OpenCode is not reported in `t3 usage limits`; track via `t3 usage tokens` + reactive 429 cooldown.
-daily_usd_cap = 15.0
-weekly_usd_cap = 75.0
-cli_command = "opencode run -"
+# Free tier model: no USD cap, protected by reactive 429 cooldown.
+cli_command = "opencode run -m opencode/deepseek-v4.1-flash-free -"
 [providers.options]
 variant = "high"

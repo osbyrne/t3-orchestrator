@@ -20,6 +20,10 @@ class ProviderConfig:
     # Window IDs inside `t3 usage limits` (for codex/antigravity)
     session_window_id: str | None = None
     weekly_window_id: str | None = None
+    # Optional per-provider quota/pacing overrides (fall back to global [quota] if None)
+    hard_weekly_cap_pct: float | None = None
+    session_cap_pct: float | None = None
+    pacing_base_pct: float | None = None
     # Token/USD caps for providers not covered by `t3 usage limits` (e.g., opencode)
     daily_usd_cap: float | None = None
     weekly_usd_cap: float | None = None
@@ -124,6 +128,9 @@ def load_config(path: str | Path) -> OrchestratorConfig:
                 enabled=bool(p.get("enabled", True)),
                 session_window_id=p.get("session_window_id"),
                 weekly_window_id=p.get("weekly_window_id"),
+                hard_weekly_cap_pct=float(p["hard_weekly_cap_pct"]) if "hard_weekly_cap_pct" in p else None,
+                session_cap_pct=float(p["session_cap_pct"]) if "session_cap_pct" in p else None,
+                pacing_base_pct=float(p["pacing_base_pct"]) if "pacing_base_pct" in p else None,
                 daily_usd_cap=float(p["daily_usd_cap"]) if "daily_usd_cap" in p else None,
                 weekly_usd_cap=float(p["weekly_usd_cap"]) if "weekly_usd_cap" in p else None,
                 cli_command=p.get("cli_command"),

@@ -215,6 +215,14 @@ class StateStore:
                 active[row["provider"]] = (until, row["reason"])
         return active
 
+    def clear_cooldowns(self, provider: str | None = None) -> int:
+        if provider:
+            cur = self._conn.execute("DELETE FROM provider_cooldowns WHERE provider = ?", (provider,))
+        else:
+            cur = self._conn.execute("DELETE FROM provider_cooldowns")
+        self._conn.commit()
+        return cur.rowcount
+
     def set_kv(self, key: str, value: Any) -> None:
         now = iso_utc(utcnow())
         self._conn.execute(

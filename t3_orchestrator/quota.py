@@ -136,6 +136,39 @@ def _sum_provider_usd(tokens_data: dict[str, Any] | None, driver: str, today_iso
     return round(today_usd, 4), round(weekly_usd, 4)
 
 
+def _effective_quota_for(provider: ProviderConfig, qcfg: QuotaConfig) -> QuotaConfig:
+    """Apply optional per-provider pacing/cap overrides on top of global QuotaConfig."""
+    if (
+        provider.hard_weekly_cap_pct is None
+        and provider.session_cap_pct is None
+        and provider.pacing_base_pct is None
+    ):
+        return qcfg
+    return QuotaConfig(
+        hard_weekly_cap_pct=(
+            provider.hard_weekly_cap_pct
+            if provider.hard_weekly_cap_pct is not None
+            else qcfg.hard_weekly_cap_pct
+        ),
+        session_cap_pct=(
+            provider.session_cap_pct
+            if provider.session_cap_pct is not None
+            else qcfg.session_cap_pct
+        ),
+        pacing_base_pct=(
+            provider.pacing_base_pct
+            if provider.pacing_base_pct is not None
+            else qcfg.pacing_base_pct
+        ),
+        resume_hysteresis_pct=qcfg.resume_hysteresis_pct,
+        stale_cache_buffer_pct=qcfg.stale_cache_buffer_pct,
+        stale_cache_minutes=qcfg.stale_cache_minutes,
+        reset_grace_seconds=qcfg.reset_grace_seconds,
+        default_429_cooldown_seconds=qcfg.default_429_cooldown_seconds,
+        t3_base_dir=qcfg.t3_base_dir,
+    )
+
+
 def evaluate_provider(
     provider: ProviderConfig,
     qcfg: QuotaConfig,
@@ -145,6 +178,7 @@ def evaluate_provider(
     now: dt.datetime | None = None,
 ) -> ProviderDecision:
     now = now or utcnow()
+    qcfg = _effective_quota_for(provider, qcfg)
 
     if not provider.enabled:
         return ProviderDecision(provider=provider, eligible=False, reason="disabled in config")

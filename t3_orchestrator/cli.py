@@ -104,6 +104,9 @@ def main(argv: list[str] | None = None) -> int:
     p_reset = sub.add_parser("reset-task", help="Reset a blocked/failed task back to pending")
     p_reset.add_argument("task_id", help="Task ID from roadmap.json")
 
+    p_clear = sub.add_parser("clear-cooldowns", help="Clear provider cooldowns and sleep_until pause")
+    p_clear.add_argument("--provider", default=None, help="Optional single provider name to clear")
+
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
 
@@ -123,6 +126,15 @@ def main(argv: list[str] | None = None) -> int:
         try:
             store.reset_task(args.task_id)
             print(f"Reset task {args.task_id} to pending (attempts=0).")
+            return 0
+        finally:
+            store.close()
+    if args.command == "clear-cooldowns":
+        store = StateStore(cfg.state_dir)
+        try:
+            n = store.clear_cooldowns(args.provider)
+            store.set_kv("sleep_until", None)
+            print(f"Cleared {n} cooldown(s) and reset sleep_until.")
             return 0
         finally:
             store.close()

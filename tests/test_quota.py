@@ -103,6 +103,36 @@ class TestQuotaPacing(unittest.TestCase):
         self.assertGreater(wake, self.now)
         self.assertLess(wake, w_reset)
 
+    def test_per_provider_gentler_caps_override_global(self) -> None:
+        gentle_ag = ProviderConfig(
+            name="antigravity-gemini",
+            driver="antigravity",
+            model="gemini-4-neon",
+            session_window_id="gemini-5h",
+            weekly_window_id="gemini-weekly",
+            hard_weekly_cap_pct=75.0,
+            session_cap_pct=65.0,
+            pacing_base_pct=15.0,
+        )
+        w_reset = self.now + dt.timedelta(hours=1)
+        limits = {
+            "accounts": [
+                {
+                    "driver": "antigravity",
+                    "limits": {
+                        "checkedAt": iso_utc(self.now - dt.timedelta(minutes=2)),
+                        "windows": [
+                            {"id": "gemini-5h", "usedPercent": 66.0, "resetsAt": iso_utc(self.now + dt.timedelta(hours=2)), "windowDurationMins": 300},
+                            {"id": "gemini-weekly", "usedPercent": 20.0, "resetsAt": iso_utc(w_reset), "windowDurationMins": 10080},
+                        ],
+                    },
+                }
+            ]
+        }
+        decision = evaluate_provider(gentle_ag, self.qcfg, limits, None, {}, now=self.now)
+        self.assertFalse(decision.eligible)
+        self.assertIn("65.0% cap", decision.reason)
+
     def test_opencode_usd_cap(self) -> None:
         provider = ProviderConfig(
             name="opencode-primary",
