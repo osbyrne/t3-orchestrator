@@ -45,11 +45,17 @@ def schedule_exact_wakeup(cfg: OrchestratorConfig, wake_at: dt.datetime) -> str:
     return _install_cron_base(cfg, wake_at=wake_at)
 
 
+def _systemd_exec_parts(cfg: OrchestratorConfig) -> tuple[str, Path]:
+    py = sys.executable or shutil.which("python3") or "/usr/bin/env python3"
+    pkg_root = Path(__file__).resolve().parent.parent
+    return f"{py} -m t3_orchestrator.cli --config {cfg.config_path} tick", pkg_root
+
+
 def _install_systemd_base(cfg: OrchestratorConfig) -> str:
     unit_dir = _systemd_dir()
     unit_dir.mkdir(parents=True, exist_ok=True)
 
-    exec_cmd = _tick_exec_line(cfg)
+    exec_cmd, pkg_root = _systemd_exec_parts(cfg)
     base_path = os.environ.get(
         "PATH",
         "/run/current-system/sw/bin:/etc/profiles/per-user/osbyrne/bin:/usr/bin:/bin",
@@ -69,6 +75,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 Environment=PATH={path_env}
+Environment=PYTHONPATH={pkg_root}
 WorkingDirectory={cfg.repo_path}
 ExecStart={exec_cmd}
 StandardOutput=append:{cfg.state_dir}/orchestrator.log
