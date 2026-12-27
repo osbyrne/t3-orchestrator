@@ -50,12 +50,17 @@ def _install_systemd_base(cfg: OrchestratorConfig) -> str:
     unit_dir.mkdir(parents=True, exist_ok=True)
 
     exec_cmd = _tick_exec_line(cfg)
-    path_env = os.environ.get(
+    base_path = os.environ.get(
         "PATH",
-        "/home/osbyrne/.local/bin:/home/osbyrne/.forge/bin:/run/current-system/sw/bin:/etc/profiles/per-user/osbyrne/bin:/usr/bin:/bin",
+        "/run/current-system/sw/bin:/etc/profiles/per-user/osbyrne/bin:/usr/bin:/bin",
     )
-    if str(Path.home() / ".local" / "bin") not in path_env:
-        path_env = f"{Path.home()}/.local/bin:{Path.home()}/.forge/bin:{path_env}"
+    extra_bins = [
+        str(Path.home() / ".local" / "bin"),
+        str(Path.home() / ".forge" / "bin"),
+        str(Path.home() / ".cargo" / "bin"),
+    ]
+    parts = [p for p in extra_bins if p not in base_path.split(":")]
+    path_env = ":".join(parts + [base_path]) if parts else base_path
 
     service_text = f"""[Unit]
 Description=t3-orchestrator autonomous tick ({cfg.project_name})
