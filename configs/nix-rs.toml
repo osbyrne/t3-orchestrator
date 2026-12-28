@@ -48,12 +48,15 @@ protected_paths = [
     "bench/run_bench.py",
     "bench/fixtures/",
 ]
-# Primary build/test uses Forge (0xtlt/forge) to minimize CPU/RAM on air's 2-core Intel CPU.
+# Primary build/test uses Forge (0xtlt/forge) to minimize CPU/RAM on air's 2-core Intel CPU,
+# and dogfoods nix-rs itself (status + native flake metadata + native eval) on every task.
 build_commands = [
     "forge build && forge test || (cargo build && cargo test)",
+    "NIX_RS_BOOTSTRAP_NIX=/run/current-system/sw/bin/nix ./target/debug/nix-rs internal status --json >/dev/null && NIX_RS_BOOTSTRAP_NIX=/run/current-system/sw/bin/nix ./target/debug/nix-rs eval --json --expr '1 + 2' >/dev/null",
 ]
 oracle_command = "python3 oracle/differential.py --nix-rs ./target/debug/nix-rs"
-benchmark_command = "(forge build --release || cargo build --release) && python3 bench/run_bench.py --nix-rs ./target/release/nix-rs --label {label} --runs 5 --write-history"
+# Official benchmark + atomic dogfood binary promotion (~/.local/share/nix-rs-dogfood/bin/nix)
+benchmark_command = "(forge build --release || cargo build --release) && mkdir -p ~/.local/share/nix-rs-dogfood/bin && install -m 755 ./target/release/nix-rs ~/.local/share/nix-rs-dogfood/bin/nix && python3 bench/run_bench.py --nix-rs ./target/release/nix-rs --label {label} --runs 5 --write-history"
 # Official benchmark history is strictly recorded on `air` so cross-version charts stay reproducible.
 benchmark_host = "air"
 max_attempts_per_task = 3
