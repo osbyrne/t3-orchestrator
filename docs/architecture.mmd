@@ -1,0 +1,25 @@
+flowchart TD
+    Trigger(["CLI / systemd Timer / Cron"]) --> Engine
+
+    subgraph ControlPlane ["t3-orchestrator (Control Plane)"]
+        Engine["engine.py<br/>Idempotent Tick Loop · Task DAG · Retries"]
+        Router["routing.py & quota.py<br/>Tier/Effort Routing · Pacing · Circuit Breakers"]
+        Catalog["catalog.py<br/>Live Model Catalog · Efficiency Telemetry"]
+        Runner["runner.py & prompt.py<br/>T3 Thread Execution · Auto-Settle"]
+        Gate["gate.py<br/>Worktree Verification · Tests · Oracle Gate"]
+        Notify["notify.py<br/>INBOX.md · GitHub Issues · Hooks"]
+        Scheduler["scheduler.py<br/>Exact Wakeup · systemd / cron + flock"]
+    end
+
+    Engine --> Router
+    Router --> Catalog
+    Engine --> Runner
+    Engine --> Gate
+    Engine --> Notify
+    Engine --> Scheduler
+
+    Engine <--> State[("SQLite State<br/>Runs · Incidents · sleep_until")]
+    Router -. "t3 usage limits / tokens" .-> T3
+    Runner <--> T3(["T3 Code<br/>Codex · Antigravity · OpenCode"])
+    Runner -. "workers.py offload" .-> Workers(["Remote Workers<br/>water / air"])
+    Gate <--> Repo[("Target Repo<br/>Isolated Worktrees")]

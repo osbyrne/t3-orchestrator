@@ -2,6 +2,16 @@
 
 A zero-dependency Python 3.11+ autonomous engineering orchestrator built natively around **T3 Code** (`t3 usage limits`, `t3 usage tokens`, `t3 thread start/settle/list`, `t3 environment list`).
 
+## Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/architecture-light.svg" />
+  <img src="docs/architecture-light.svg" alt="t3-orchestrator architecture diagram" />
+</picture>
+
+*Source: [docs/architecture.mmd](docs/architecture.mmd) — rendered with [Pele](https://pele.run).*
+
 ## Key Capabilities
 
 - **Multi-subscription, intelligence-tiered routing & failover:** Routes across Codex, Antigravity, and OpenCode with per-tier model & effort profiles (`low` / `medium` / `high`), automatic task complexity classification, attempt-based effort escalation (`low -> medium -> high`), and strict role/tier gating so `architect` / `high`-tier tasks never silently degrade to underpowered overflow models.
