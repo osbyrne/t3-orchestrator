@@ -12,6 +12,8 @@ def build_worker_prompt(
     task: dict[str, Any],
     attempt: int,
     last_error: str | None,
+    *,
+    tier: str = "medium",
 ) -> str:
     criteria = "\n".join(f"- {c}" for c in task.get("acceptance_criteria", []))
     verify = "\n".join(f"- `{c}`" for c in task.get("verification_commands", []))
@@ -29,7 +31,7 @@ Fix the exact issue below instead of repeating the same approach:
 """
 
     return f"""You are an autonomous systems engineer working on **{cfg.project_name}**.
-You are running in an isolated git worktree branch for task **{task['id']}** (attempt {attempt}/{cfg.gate.max_attempts_per_task}).
+You are running in an isolated git worktree branch for task **{task['id']}** (attempt {attempt}/{cfg.gate.max_attempts_per_task}, intelligence tier `{tier}`).
 
 First, read `PLAN.md` and `AGENTS.md` in this repository. Follow every rule in `AGENTS.md`.
 
@@ -55,5 +57,6 @@ Run all of these before finishing:
 3. **Never fake a native implementation** by shelling out to upstream `nix` when the task asks for native Rust code.
 4. **Document every breaking CLI/API change** in `docs/BREAKING_CHANGES.md` and `CHANGELOG.md`.
 5. **Commit all your changes cleanly** on this worktree branch before finishing (no untracked temporary files).
-6. Submit your final structured JSON output matching the required schema.
+6. **Ask for human help when genuinely blocked:** If you hit an unresolvable blocker (e.g., a bug in a protected path like `oracle/`, missing credentials/system toolchain, or an ambiguous architectural requirement), do NOT hack around it or leave broken code — set `"status": "blocked"` and put clear, actionable items in `"blockers"` so the orchestrator immediately notifies the user.
+7. Submit your final structured JSON output matching the required schema.
 """

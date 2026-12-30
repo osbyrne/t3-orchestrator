@@ -28,7 +28,35 @@ resume_hysteresis_pct = 2.0
 stale_cache_buffer_pct = 2.5
 stale_cache_minutes = 30
 reset_grace_seconds = 120
-default_429_cooldown_seconds = 1800
+# Anti-spam exponential backoff & circuit breaker:
+#   transient 429: 15m -> 30m -> 1h -> 2h -> 4h -> 6h (circuit opens after 3 failures)
+#   hard quota / free-tier exhaustion: 12h + immediate circuit open
+#   auth/disabled error: 6h + immediate circuit open
+default_429_cooldown_seconds = 900
+max_429_cooldown_seconds = 21600
+hard_quota_cooldown_seconds = 43200
+auth_error_cooldown_seconds = 21600
+model_cooldown_seconds = 7200
+circuit_breaker_threshold = 3
+
+[routing]
+# Never silently degrade high-tier/architect tasks to underpowered free overflow models.
+strict_role_matching = true
+# Start low/medium tasks lean and only escalate effort on attempt 2+.
+escalate_on_retry = true
+# Empirically demote models that fail >= 75% of graded runs (min 4 runs).
+min_runs_for_demotion = 4
+demotion_pass_rate_threshold = 0.25
+# Automatically settle aborted rate-limit/provider-error threads so the sidebar stays clean.
+auto_settle_failed_threads = true
+
+[notifications]
+# Zero-token human-in-the-loop escalation (INBOX.md + deduplicated GitHub issues + optional hook).
+enabled = true
+dedupe_hours = 12.0
+create_github_issues = true
+write_inbox_file = true
+stall_alert_hours = 6.0
 
 [offload]
 # Opportunistic, crash-proof offload to `water` when online and idle.
@@ -66,12 +94,14 @@ auto_push = true
 auto_release = true
 create_issue_on_block = true
 
-# --- Multi-subscription provider routing & failover ---
+# --- Multi-subscription, intelligence-tiered provider routing & failover ---
 # Order:
-#   1. Codex (GPT): assertive pacing (35% -> 95% weekly, 92% 5h session), handles primary volume.
-#   2. Antigravity (Gemini Neon): gentler pacing (15% -> 75% weekly, 65% 5h session) to keep headroom
-#      for your interactive sessions; steps in for architect/reviewer roles or when Codex rests.
-#   3. OpenCode (Free): free tier overflow when both paid subscriptions are pacing or cooling down.
+#   1. Codex (GPT-6.3 Astra): assertive pacing (35% -> 95% weekly, 92% 5h session),
+#      right-sized reasoningEffort per tier (low / medium / high) instead of burning `high` on everything.
+#   2. Antigravity (Gemini Carbon / Neon): gentler pacing (15% -> 75% weekly, 65% 5h session) to keep
+#      headroom for interactive sessions; uses Gemini Carbon (low) for simple tasks and Neon (medium/high) for harder ones.
+#   3. OpenCode (Free pool): overflow strictly for low/medium implementer & reviewer tasks (never architect/high),
+#      auto-discovering live free models and protected by 12h hard-quota circuit breaker.
 
 [[providers]]
 name = "codex-gpt"
@@ -79,6 +109,8 @@ driver = "codex"
 model = "gpt-6.3-astra"
 priority = 10
 roles = ["implementer", "reviewer", "architect"]
+min_tier = "low"
+max_tier = "high"
 session_window_id = "primary"
 weekly_window_id = "secondary"
 hard_weekly_cap_pct = 95.0
@@ -86,7 +118,16 @@ session_cap_pct = 92.0
 pacing_base_pct = 35.0
 cli_command = "codex exec --full-auto -"
 [providers.options]
-reasoningEffort = "high"
+reasoningEffort = "medium"
+[providers.tier_profiles.low]
+model = "gpt-6.3-astra"
+options = { reasoningEffort = "low" }
+[providers.tier_profiles.medium]
+model = "gpt-6.3-astra"
+options = { reasoningEffort = "medium" }
+[providers.tier_profiles.high]
+model = "gpt-6.3-astra"
+options = { reasoningEffort = "high" }
 
 [[providers]]
 name = "antigravity-gemini"
@@ -94,6 +135,8 @@ driver = "antigravity"
 model = "gemini-4-neon"
 priority = 20
 roles = ["architect", "reviewer", "implementer"]
+min_tier = "low"
+max_tier = "high"
 session_window_id = "gemini-5h"
 weekly_window_id = "gemini-weekly"
 # Less eager than Codex so interactive Gemini Neon usage always has comfortable headroom.
@@ -101,15 +144,38 @@ hard_weekly_cap_pct = 75.0
 session_cap_pct = 65.0
 pacing_base_pct = 15.0
 [providers.options]
-thought_level = "high"
+thought_level = "medium"
+[providers.tier_profiles.low]
+model = "gemini-4-carbon"
+options = { thought_level = "low" }
+[providers.tier_profiles.medium]
+model = "gemini-4-neon"
+options = { thought_level = "medium" }
+[providers.tier_profiles.high]
+model = "gemini-4-neon"
+options = { thought_level = "high" }
 
 [[providers]]
 name = "opencode-free"
 driver = "opencode"
 model = "opencode/deepseek-v4.1-flash-free"
+fallback_models = [
+    "opencode/muse-ember-1.1-free",
+    "opencode/mimo-v2.6-flash-free",
+    "opencode/nemotron-3.5-lightning-free",
+]
+auto_discover_models = true
 priority = 30
 roles = ["implementer", "reviewer"]
-# Free tier model: no USD cap, protected by reactive 429 cooldown.
+min_tier = "low"
+max_tier = "medium"
+# Free tier overflow: protected by hard-quota circuit breaker (12h) and exponential 429 backoff.
 cli_command = "opencode run -m opencode/deepseek-v4.1-flash-free -"
 [providers.options]
-variant = "high"
+variant = "t3:default"
+[providers.tier_profiles.low]
+model = "opencode/deepseek-v4.1-flash-free"
+options = { variant = "low" }
+[providers.tier_profiles.medium]
+model = "opencode/deepseek-v4.1-flash-free"
+options = { variant = "high" }
